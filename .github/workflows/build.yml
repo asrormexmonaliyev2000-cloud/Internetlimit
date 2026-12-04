@@ -115,8 +115,7 @@ jobs:
                   </service>
 
                   <service
-                      android:name=".BlockVpnService"
-[04.12.2026 18:18] Asrorbek: android:exported="false"
+                      android:name=".BlockVpnService" android:exported="false"
                       android:permission="android.permission.BIND_VPN_SERVICE">
                       <intent-filter>
                           <action android:name="android.net.VpnService" />
@@ -209,8 +208,7 @@ jobs:
                   handler.removeCallbacks(check)
                   handler.post(check)
                   return START_STICKY
-              }
-[04.12.2026 18:18] Asrorbek: override fun onDestroy() {
+              } override fun onDestroy() {
                   handler.removeCallbacks(check)
                   stopService(Intent(this, BlockVpnService::class.java))
                   super.onDestroy()
