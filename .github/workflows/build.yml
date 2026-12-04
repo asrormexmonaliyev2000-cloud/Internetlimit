@@ -1,0 +1,300 @@
+[04.12.2026 18:18] Asrorbek: name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Loyiha fayllarini yaratish
+        run: |
+          mkdir -p app/src/main/java/com/example/limit
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "InternetLimit"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.limit"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.limit"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:tools="http://schemas.android.com/tools">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:label="Internet Limit"
+                  android:theme="@android:style/Theme.Material.Light">
+
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".MonitorService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="daily data limit monitor" />
+                  </service>
+
+                  <service
+                      android:name=".BlockVpnService"
+[04.12.2026 18:18] Asrorbek: android:exported="false"
+                      android:permission="android.permission.BIND_VPN_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.net.VpnService" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/limit/BlockVpnService.kt <<'EOF'
+          package com.example.limit
+
+          import android.net.VpnService
+          import android.os.ParcelFileDescriptor
+
+          class BlockVpnService : VpnService() {
+              private var pfd: ParcelFileDescriptor? = null
+
+              override fun onStartCommand(intent: android.content.Intent?, flags: Int, startId: Int): Int {
+                  if (pfd == null) {
+                      pfd = Builder()
+                          .setSession("Limit")
+                          .addAddress("10.0.0.2", 32)
+                          .addRoute("0.0.0.0", 0)
+                          .addAddress("fd00::2", 128)
+                          .addRoute("::", 0)
+                          .establish()
+                  }
+                  return START_STICKY
+              }
+
+              override fun onDestroy() {
+                  pfd?.close()
+                  pfd = null
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/limit/MonitorService.kt <<'EOF'
+          package com.example.limit
+
+          import android.app.*
+          import android.app.usage.NetworkStatsManager
+          import android.content.Context
+          import android.content.Intent
+          import android.net.ConnectivityManager
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import java.util.Calendar
+
+          class MonitorService : Service() {
+              private val handler = Handler(Looper.getMainLooper())
+
+              private val check = object : Runnable {
+                  override fun run() {
+                      val limit = getSharedPreferences("p", MODE_PRIVATE).getLong("limit_mb", 100) * 1024 * 1024
+                      val used = todayMobileBytes()
+                      val vpn = Intent(this@MonitorService, BlockVpnService::class.java)
+                      if (used >= limit) startService(vpn) else stopService(vpn)
+                      handler.postDelayed(this, 10_000)
+                  }
+              }
+
+              private fun todayMobileBytes(): Long = try {
+                  val c = Calendar.getInstance().apply {
+                      set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
+                      set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                  }
+                  val nsm = getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
+                  val b = nsm.querySummaryForDevice(
+                      ConnectivityManager.TYPE_MOBILE, null, c.timeInMillis, System.currentTimeMillis()
+                  )
+                  b.rxBytes + b.txBytes
+              } catch (e: Exception) { 0L }
+
+              override fun onStartCommand(i: Intent?, f: Int, s: Int): Int {
+                  val nm = getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(
+                      NotificationChannel("m", "Limit", NotificationManager.IMPORTANCE_LOW)
+                  )
+                  startForeground(
+                      1,
+                      Notification.Builder(this, "m")
+                          .setContentTitle("Kunlik internet limiti ishlayapti")
+                          .setSmallIcon(android.R.drawable.stat_sys_download)
+                          .build()
+                  )
+                  handler.removeCallbacks(check)
+                  handler.post(check)
+                  return START_STICKY
+              }
+[04.12.2026 18:18] Asrorbek: override fun onDestroy() {
+                  handler.removeCallbacks(check)
+                  stopService(Intent(this, BlockVpnService::class.java))
+                  super.onDestroy()
+              }
+
+              override fun onBind(i: Intent?): IBinder? = null
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/limit/MainActivity.kt <<'EOF'
+          package com.example.limit
+
+          import android.Manifest
+          import android.app.Activity
+          import android.app.AppOpsManager
+          import android.content.Intent
+          import android.net.VpnService
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Process
+          import android.provider.Settings
+          import android.widget.*
+
+          class MainActivity : Activity() {
+
+              private fun hasUsageAccess(): Boolean {
+                  val ops = getSystemService(APP_OPS_SERVICE) as AppOpsManager
+                  return ops.checkOpNoThrow(
+                      AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName
+                  ) == AppOpsManager.MODE_ALLOWED
+              }
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  val prefs = getSharedPreferences("p", MODE_PRIVATE)
+
+                  val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 96, 48, 48) }
+                  val label = TextView(this).apply { text = "Kunlik limit (MB):" }
+                  val input = EditText(this).apply {
+                      inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                      setText(prefs.getLong("limit_mb", 100).toString())
+                  }
+                  val start = Button(this).apply { text = "Ishga tushirish" }
+                  val stop = Button(this).apply { text = "To'xtatish" }
+                  val credit = TextView(this).apply {
+                      text = "Powered by Asrorbek"
+                      textSize = 12f
+                      setPadding(0, 64, 0, 0)
+                  }
+                  layout.addView(label); layout.addView(input); layout.addView(start); layout.addView(stop)
+                  layout.addView(credit)
+                  setContentView(layout)
+
+                  start.setOnClickListener {
+                      prefs.edit().putLong("limit_mb", input.text.toString().toLongOrNull() ?: 100).apply()
+
+                      if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+
+                      if (!hasUsageAccess()) {
+                          Toast.makeText(this, "Ilovaga 'Foydalanish ma'lumotlari' ruxsatini bering", Toast.LENGTH_LONG).show()
+                          startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                          return@setOnClickListener
+                      }
+                      val vpnIntent = VpnService.prepare(this)
+                      if (vpnIntent != null) startActivityForResult(vpnIntent, 100) else launch()
+                  }
+                  stop.setOnClickListener { stopService(Intent(this, MonitorService::class.java)) }
+              }
+
+              override fun onActivityResult(req: Int, res: Int, d: Intent?) {
+                  if (req == 100 && res == RESULT_OK) launch()
+              }
+
+              private fun launch() {
+                  startForegroundService(Intent(this, MonitorService::class.java))
+                  Toast.makeText(this, "Ishga tushdi", Toast.LENGTH_SHORT).show()
+              }
+          }
+          EOF
+
+      - name: APK yig'ish
+        run: gradle assembleDebug
+
+      - name: APK ni Releases ga joylash
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Internet Limit v${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
